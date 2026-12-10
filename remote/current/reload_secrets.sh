@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the live release (`secrets.sh <env> reload`, ADR 0053): the app re-reads its secret
 # without a deploy. The secret is checked against the release's secrets-manifest.json
-# (common/secrets_manifest.sh), load-secrets rewrites .env and .env.$APP_ENV, pm2 reloads the
+# (common/secrets_manifest.sh), .env is rewritten from it (the older template: build:env), pm2 reloads the
 # app, then the health gate (common/health.sh). A failure after the check puts the previous
 # files back and reloads pm2 on them. Each outcome is a secrets_reload event (common/events.sh;
 # `outcome`, not `result`: a reload is not a deploy).
@@ -57,7 +57,7 @@ failed() {  # failed <stage>: the previous files back, pm2 reloaded on them
 
 trap 'failed load' ERR
 if [[ -f tsconfig.json ]]; then
-  npm run load-secrets
+  secrets_env_write .env
 else  # Our older template
   npm run build:env
 fi
