@@ -1,5 +1,5 @@
-"""The remote half's secrets: init_api.sh's check against secrets-manifest.json before
-load-secrets, and reload_secrets.sh (`secrets.sh <env> reload`). Each runs the real script in a
+"""The remote half's secrets: init_api.sh's check against secrets-manifest.json, then .env
+written from the secret, and reload_secrets.sh (`secrets.sh <env> reload`). Each runs the real script in a
 fake ~/apps layout with pm2, curl, npm and aws stubbed; node_modules comes from the real
 nm_store through a stubbed `npm ci`."""
 import json
@@ -22,7 +22,9 @@ STUBS = {
     # npm: ci makes a node_modules; run <script> is recorded
     "npm": '#!/bin/bash\nif [ "$1" = ci ]; then mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js; exit 0; fi\n'
            'echo "npm $*" >> "$STUB_LOG"\n',
-    "aws": '#!/bin/sh\necho "aws $*" >> "$STUB_LOG"\ncat "$STUB_SECRET"\n',
+    # aws: the STUB_AWS_FAIL_AT'th call fails (1: the check, 2: the .env write)
+    "aws": '#!/bin/sh\necho "aws $*" >> "$STUB_LOG"\n'
+           '[ "$(grep -c ^aws "$STUB_LOG")" = "${STUB_AWS_FAIL_AT:-0}" ] && exit 1\ncat "$STUB_SECRET"\n',
     "node": "#!/bin/sh\necho v24.11.0\n",
 }
 
@@ -47,7 +49,7 @@ def env(tmp_path):
             "events": tmp_path / "events.jsonl", "secret": secret, "tmp": tmp_path}
 
 
-TS_SCRIPTS = ["load-secrets", "migration:run", "migration:seed"]   # init_api.sh with tsconfig.json
+TS_SCRIPTS = ["migration:run", "migration:seed"]   # init_api.sh with tsconfig.json
 OLD_SCRIPTS = ["build:env", "db:migrate", "db:seed:all"]          # the older template
 
 
@@ -95,27 +97,51 @@ def calls(env):
     return env["log"].read_text().splitlines() if env["log"].exists() else []
 
 
-def test_init_api_uses_the_store_checks_secrets_then_loads_them(env):
+SECRET_ENV = "DB_HOST=h\nDB_PASSWORD=p\nQUEUE_URL=q\n"
+
+
+def test_init_api_uses_the_store_checks_secrets_then_writes_them_to_env(env):
     rel = make_release(env, "sha1")
     r = run(env, rel, "./init_api.sh")
     assert r.returncode == 0, r.stdout + r.stderr
     assert (rel / "node_modules" / "pkg" / "index.js").exists() and (rel / ".nm-store-key").exists()
     assert "secrets manifest: ok (api)" in r.stdout
-    assert [c.split()[1] for c in calls(env) if c.startswith(("aws", "npm"))][:2] == ["secretsmanager", "run"]
-    assert "npm run load-secrets" in calls(env)
+    assert [c.split()[1] for c in calls(env) if c.startswith(("aws", "npm"))][:3] == \
+        ["secretsmanager", "secretsmanager", "run"]
+    assert (rel / ".env").read_text() == SECRET_ENV
+    assert (rel / ".env").stat().st_mode & 0o777 == 0o600
+    assert not any("load-secrets" in c for c in calls(env))
     assert [e["event"] for e in events(env)] == ["deploy_start"]
     start = events(env)[0]
     assert (start["app"], start["env"], start["service"], start["sha"], start["branch"], start["trigger"]) == \
         ("app", "qa", "api", "sha1", "main", "build-42")
 
 
-def test_missing_required_secret_fails_before_load_secrets(env):
+def test_env_keeps_values_as_the_secret_holds_them(env):
+    env["secret"].write_text(json.dumps({"DB_URL": "postgres://u:p@h/db?a=b", "PORT": 8000, "ON": True}))
+    rel = make_release(env, "sha1", manifest=None)
+    r = run(env, rel, "./init_api.sh")
+    assert r.returncode == 0, r.stderr
+    assert (rel / ".env").read_text() == "DB_URL=postgres://u:p@h/db?a=b\nPORT=8000\nON=true\n"
+
+
+def test_a_secret_that_is_not_an_object_fails_the_deploy(env):
+    env["secret"].write_text('"just a string"')
+    rel = make_release(env, "sha1", manifest=None)
+    r = run(env, rel, "./init_api.sh")
+    assert r.returncode != 0 and "the secret is not a JSON object" in r.stderr
+    assert not (rel / ".env").exists()
+    assert [f.name for f in rel.glob(".env.*")] == [".env.deploy"]  # no temp file left
+    assert not any(c.startswith("npm run migration") for c in calls(env))
+
+
+def test_missing_required_secret_fails_before_env_is_written(env):
     env["secret"].write_text(json.dumps({"DB_HOST": "h"}))
     rel = make_release(env, "sha1")
     r = run(env, rel, "./init_api.sh")
     assert r.returncode != 0
     assert "keys missing from the secret for api: DB_PASSWORD" in r.stderr
-    assert "npm run load-secrets" not in calls(env)
+    assert not (rel / ".env").exists()
     end = events(env)[-1]
     assert (end["event"], end["result"], end["stage"]) == ("deploy_end", "failure", "init")
     assert isinstance(end["duration_s"], int)
@@ -132,7 +158,7 @@ def test_unlisted_secret_keys_only_warn(env):
 def test_a_service_without_a_list_is_not_checked(env):
     r = run(env, make_release(env, "sha1", manifest={"postiz": ["POSTIZ_KEY"]}), "./init_api.sh")
     assert r.returncode == 0 and "no key list for 'api'" in r.stderr
-    assert "npm run load-secrets" in calls(env)
+    assert (env["svc"] / "releases" / "sha1" / ".env").read_text() == SECRET_ENV
 
 
 def test_adr_0020_manifest_is_read_as_its_required_keys(env):
@@ -142,9 +168,11 @@ def test_adr_0020_manifest_is_read_as_its_required_keys(env):
 
 
 def test_no_manifest_warns_and_continues(env):
-    r = run(env, make_release(env, "sha1", manifest=None), "./init_api.sh")
+    rel = make_release(env, "sha1", manifest=None)
+    r = run(env, rel, "./init_api.sh")
     assert r.returncode == 0 and "secrets manifest: none at" in r.stderr
-    assert not any(c.startswith("aws") for c in calls(env))
+    assert len([c for c in calls(env) if c.startswith("aws")]) == 1  # the .env write only
+    assert (rel / ".env").read_text() == SECRET_ENV
 
 
 # --- reload_secrets.sh: `secrets.sh <env> reload` in the live release (ADR 0053) ---
@@ -153,10 +181,6 @@ def live_release(env, health="ok"):
     rel = make_release(env, "sha1")
     (env["svc"] / "current").symlink_to(rel)
     (rel / ".env").write_text("DB_PASSWORD=old\n")
-    # load-secrets writes the new values; STUB_LOAD=fail makes it fail half-way
-    (env["bin"] / "npm").write_text(
-        '#!/bin/bash\necho "npm $*" >> "$STUB_LOG"\n'
-        'if [ "$2" = load-secrets ]; then echo DB_PASSWORD=new > .env; echo X=1 > .env.qa; [ "$STUB_LOAD" != fail ]; fi\n')
     return rel
 
 
@@ -168,9 +192,9 @@ def test_reload_checks_loads_reloads_and_passes_the_health_gate(env):
     rel = live_release(env)
     r = reload(env)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert (rel / ".env").read_text() == "DB_PASSWORD=new\n" and (rel / ".env.qa").exists()
+    assert (rel / ".env").read_text() == SECRET_ENV
     seq = [c for c in calls(env) if c.startswith(("aws", "npm", "pm2"))]
-    assert [c.split()[0] for c in seq] == ["aws", "npm", "pm2"] and "startOrReload deploy.config.json" in seq[2]
+    assert [c.split()[0] for c in seq] == ["aws", "aws", "pm2"] and "startOrReload deploy.config.json" in seq[2]
     end = events(env)[-1]
     assert (end["event"], end["outcome"], end["health"]) == ("secrets_reload", "success", "pass")
     assert "result" not in end  # not counted as a deploy
@@ -186,12 +210,12 @@ def test_reload_with_a_missing_key_changes_nothing(env):
     assert (events(env)[-1]["outcome"], events(env)[-1]["stage"]) == ("failure", "check")
 
 
-@pytest.mark.parametrize("stage, extra", [("health", {"STUB_HEALTH": "down"}), ("load", {"STUB_LOAD": "fail"})])
+@pytest.mark.parametrize("stage, extra", [("health", {"STUB_HEALTH": "down"}), ("load", {"STUB_AWS_FAIL_AT": "2"})])
 def test_reload_failure_restores_the_previous_values(env, stage, extra):
     rel = live_release(env)
     r = reload(env, **extra)
     assert r.returncode != 0
-    assert (rel / ".env").read_text() == "DB_PASSWORD=old\n" and not (rel / ".env.qa").exists()
+    assert (rel / ".env").read_text() == "DB_PASSWORD=old\n"
     assert any(c.startswith("pm2 startOrReload") for c in calls(env))
     end = events(env)[-1]
     assert (end["event"], end["outcome"], end["stage"], end["restored"]) == ("secrets_reload", "failure", stage, "true")
