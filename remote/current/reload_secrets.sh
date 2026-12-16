@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the live release (`secrets.sh <env> reload`, ADR 0053): the app re-reads its secret
 # without a deploy. The secret is checked against the release's secrets-manifest.json
-# (common/secrets_manifest.sh), load-secrets rewrites .env and .env.$APP_ENV, pm2 reloads the
+# (common/secrets_manifest.sh), .env is rewritten from it (the older template: build:env), pm2 reloads the
 # app, then the health gate (common/health.sh). A failure after the check puts the previous
 # files back and reloads pm2 on them. Each outcome is a secrets_reload event (common/events.sh;
 # `outcome`, not `result`: a reload is not a deploy).
@@ -29,10 +29,15 @@ if command -v nvm &>/dev/null; then
   nvm use
 fi
 
-if ! secrets_check "${SECRETS_MANIFEST:-$PWD/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}"; then
+check_failed() {
   deploy_event secrets_reload outcome=failure stage=check
   echo "reload: nothing changed" >&2
   exit 1
+}
+
+manifest=${SECRETS_MANIFEST:-$PWD/secrets-manifest.json}
+if [[ ! -f tsconfig.json ]] && ! secrets_check "$manifest" "${DEPLOY_SERVICE##*/}"; then
+  check_failed
 fi
 
 files=(.env ".env.$APP_ENV")
@@ -55,10 +60,13 @@ failed() {  # failed <stage>: the previous files back, pm2 reloaded on them
   exit 1
 }
 
+if [[ -f tsconfig.json ]]; then  # fetched once: checked, then written to .env
+  rc=0
+  secrets_load "$manifest" "${DEPLOY_SERVICE##*/}" .env || rc=$?
+  if (( rc == 2 )); then check_failed; elif (( rc != 0 )); then failed load; fi
+fi
 trap 'failed load' ERR
-if [[ -f tsconfig.json ]]; then
-  npm run load-secrets
-else  # Our older template
+if [[ ! -f tsconfig.json ]]; then  # Our older template
   npm run build:env
 fi
 trap 'failed reload' ERR
