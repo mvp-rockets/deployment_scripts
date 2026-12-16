@@ -9,7 +9,7 @@
 #
 # A release is kept when any of these holds:
 #   - deployment_history lists it
-#   - `current` points at it, the service's or its env's (<app>/<env>/current: deon, track_app)
+#   - `current` points at it, the service's or its env's (<app>/<env>/current, as some projects link it)
 #   - a process has its working directory inside it (readable /proc only: run as root or the app user)
 #   - it changed less than RELEASE_PRUNE_MIN_AGE_MIN minutes ago (default 120; a deploy in
 #     progress). Measured by ctime: rsync -a copies mtimes from the laptop, ctime it can't set.
