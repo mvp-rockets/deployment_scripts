@@ -29,10 +29,15 @@ if command -v nvm &>/dev/null; then
   nvm use
 fi
 
-if ! secrets_check "${SECRETS_MANIFEST:-$PWD/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}"; then
+check_failed() {
   deploy_event secrets_reload outcome=failure stage=check
   echo "reload: nothing changed" >&2
   exit 1
+}
+
+manifest=${SECRETS_MANIFEST:-$PWD/secrets-manifest.json}
+if [[ ! -f tsconfig.json ]] && ! secrets_check "$manifest" "${DEPLOY_SERVICE##*/}"; then
+  check_failed
 fi
 
 files=(.env ".env.$APP_ENV")
@@ -55,10 +60,13 @@ failed() {  # failed <stage>: the previous files back, pm2 reloaded on them
   exit 1
 }
 
+if [[ -f tsconfig.json ]]; then  # fetched once: checked, then written to .env
+  rc=0
+  secrets_load "$manifest" "${DEPLOY_SERVICE##*/}" .env || rc=$?
+  if (( rc == 2 )); then check_failed; elif (( rc != 0 )); then failed load; fi
+fi
 trap 'failed load' ERR
-if [[ -f tsconfig.json ]]; then
-  secrets_env_write .env
-else  # Our older template
+if [[ ! -f tsconfig.json ]]; then  # Our older template
   npm run build:env
 fi
 trap 'failed reload' ERR

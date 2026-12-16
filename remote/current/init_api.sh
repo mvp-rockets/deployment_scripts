@@ -45,8 +45,7 @@ nm_store_install "$DEPLOYMENT_DIR" "$PROJECT_NAME"
 
 echo "build env"
 if [[ -f "$DEPLOYMENT_DIR/tsconfig.json" ]]; then
-  secrets_check "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}"
-  secrets_env_write "$DEPLOYMENT_DIR/.env"
+  secrets_load "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}" "$DEPLOYMENT_DIR/.env"
   echo "Running migration scripts"
   npm run migration:run --env="$APP_ENV"
   npm run migration:seed --env="$APP_ENV"
