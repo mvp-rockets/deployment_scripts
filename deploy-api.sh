@@ -102,7 +102,7 @@ do
     sync "/scripts/remote/current/start_service.sh" "$deployment_path/"
     sync "/scripts/remote/current/.env.deploy" "$deployment_path/"
     sync "/scripts/remote/current/deploy.config.json" "$deployment_path/"
-    # the secret is checked against it before the deploy writes .env (remote/common/secrets_manifest.sh)
+    # the secret is checked against it before the deploy writes .env (remote/common/secret_env.sh, the host's napses-secret-env)
     if [[ -f "$SCRIPT_DIR/secrets-manifest.json" ]]; then
         sync "/scripts/secrets-manifest.json" "$deployment_path/"
     fi
