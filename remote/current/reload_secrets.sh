@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs in the live release (`secrets.sh <env> reload`, ADR 0053): the app re-reads its secret
-# without a deploy. The secret is checked against the release's secrets-manifest.json
-# (common/secrets_manifest.sh), .env is rewritten from it (the older template: build:env), pm2 reloads the
+# without a deploy. The host's napses-secret-env (common/secret_env.sh; its contract version
+# checked first) checks the secret against the release's secrets-manifest.json and rewrites .env
+# from it (the older template: only the check, then build:env), pm2 reloads the
 # app, then the health gate (common/health.sh). A failure after the check puts the previous
 # files back and reloads pm2 on them. Each outcome is a secrets_reload event (common/events.sh;
 # `outcome`, not `result`: a reload is not a deploy).
@@ -19,8 +20,8 @@ lib=${NAPSES_DEPLOY_LIB:-$ROOT_DEPLOYMENT_DIR/$DEPLOY_SERVICE}
 . "$lib/events.sh"
 # shellcheck source=health.sh
 . "$lib/health.sh"
-# shellcheck source=secrets_manifest.sh
-. "$lib/secrets_manifest.sh"
+# shellcheck source=secret_env.sh
+. "$lib/secret_env.sh"
 
 export NVM_DIR="$HOME/.nvm"
 # shellcheck disable=SC1091
@@ -29,14 +30,15 @@ if command -v nvm &>/dev/null; then
   nvm use
 fi
 
-check_failed() {
-  deploy_event secrets_reload outcome=failure stage=check
+check_failed() {  # check_failed [<stage>]: nothing changed
+  deploy_event secrets_reload outcome=failure stage="${1:-check}"
   echo "reload: nothing changed" >&2
   exit 1
 }
 
+secret_env_preflight || check_failed preflight
 manifest=${SECRETS_MANIFEST:-$PWD/secrets-manifest.json}
-if [[ ! -f tsconfig.json ]] && ! secrets_check "$manifest" "${DEPLOY_SERVICE##*/}"; then
+if [[ ! -f tsconfig.json ]] && ! secret_env "$manifest" "${DEPLOY_SERVICE##*/}"; then
   check_failed
 fi
 
@@ -62,7 +64,7 @@ failed() {  # failed <stage>: the previous files back, pm2 reloaded on them
 
 if [[ -f tsconfig.json ]]; then  # fetched once: checked, then written to .env
   rc=0
-  secrets_load "$manifest" "${DEPLOY_SERVICE##*/}" .env || rc=$?
+  secret_env "$manifest" "${DEPLOY_SERVICE##*/}" .env || rc=$?
   if (( rc == 2 )); then check_failed; elif (( rc != 0 )); then failed load; fi
 fi
 trap 'failed load' ERR

@@ -2,8 +2,9 @@
 # Runs in the new release directory (deploy-api.sh's step 5): node_modules from the
 # lockfile-keyed store instead of npm ci (common/nm_store.sh), deploy events
 # (common/events.sh), the secret checked against secrets-manifest.json, then written to .env
-# (common/secrets_manifest.sh), a cluster-mode app's .nvmrc checked against pm2's Node
-# (common/pm2_node.sh), the npm scripts it runs checked in package.json (common/npm_scripts.sh).
+# by the host's napses-secret-env (common/secret_env.sh; its contract version checked in the
+# preflight), a cluster-mode app's .nvmrc checked against pm2's Node (common/pm2_node.sh), the
+# npm scripts it runs checked in package.json (common/npm_scripts.sh).
 # shellcheck source-path=SCRIPTDIR/../common
 set -Eeo pipefail
 
@@ -17,8 +18,8 @@ lib=${NAPSES_DEPLOY_LIB:-$ROOT_DEPLOYMENT_DIR/$DEPLOY_SERVICE}
 . "$lib/events.sh"
 # shellcheck source=nm_store.sh
 . "$lib/nm_store.sh"
-# shellcheck source=secrets_manifest.sh
-. "$lib/secrets_manifest.sh"
+# shellcheck source=secret_env.sh
+. "$lib/secret_env.sh"
 # shellcheck source=pm2_node.sh
 . "$lib/pm2_node.sh"
 # shellcheck source=npm_scripts.sh
@@ -28,7 +29,8 @@ deploy_started
 # before nvm use (pm2's Node) and before the install and migrations; npm_scripts_required
 # lists the npm runs below, branch by branch
 if ! pm2_cluster_node_check "$DEPLOYMENT_DIR/deploy.config.json" "$DEPLOYMENT_DIR/.nvmrc" \
-   || ! npm_scripts_check "$DEPLOYMENT_DIR"; then
+   || ! npm_scripts_check "$DEPLOYMENT_DIR" \
+   || { [[ -f $DEPLOYMENT_DIR/tsconfig.json ]] && ! secret_env_preflight; }; then
   deploy_finished failure stage=preflight
   exit 1
 fi
@@ -45,7 +47,7 @@ nm_store_install "$DEPLOYMENT_DIR" "$PROJECT_NAME"
 
 echo "build env"
 if [[ -f "$DEPLOYMENT_DIR/tsconfig.json" ]]; then
-  secrets_load "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}" "$DEPLOYMENT_DIR/.env"
+  secret_env "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}" "$DEPLOYMENT_DIR/.env"
   echo "Running migration scripts"
   npm run migration:run --env="$APP_ENV"
   npm run migration:seed --env="$APP_ENV"
