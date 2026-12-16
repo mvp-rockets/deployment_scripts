@@ -4,6 +4,7 @@ fake ~/apps layout with pm2, curl, npm and aws stubbed; node_modules comes from 
 nm_store through a stubbed `npm ci`."""
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,7 +23,7 @@ STUBS = {
     # npm: ci makes a node_modules; run <script> is recorded
     "npm": '#!/bin/bash\nif [ "$1" = ci ]; then mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js; exit 0; fi\n'
            'echo "npm $*" >> "$STUB_LOG"\n',
-    # aws: the STUB_AWS_FAIL_AT'th call fails (1: the check, 2: the .env write)
+    # aws: the STUB_AWS_FAIL_AT'th call fails
     "aws": '#!/bin/sh\necho "aws $*" >> "$STUB_LOG"\n'
            '[ "$(grep -c ^aws "$STUB_LOG")" = "${STUB_AWS_FAIL_AT:-0}" ] && exit 1\ncat "$STUB_SECRET"\n',
     "node": "#!/bin/sh\necho v24.11.0\n",
@@ -100,6 +101,30 @@ def calls(env):
 SECRET_ENV = "DB_HOST=h\nDB_PASSWORD=p\nQUEUE_URL=q\n"
 
 
+# dotenv 16.4's parser (lib/main.js `parse`), ported: what the apps read .env with (@nestjs/config
+# and dotenv). A value written to .env must come back from it unchanged.
+DOTENV_LINE = re.compile(
+    r"""(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)""",
+    re.M)
+
+
+def dotenv_parse(src):
+    out = {}
+    for m in DOTENV_LINE.finditer(re.sub(r"\r\n?", "\n", src)):
+        value = (m.group(2) or "").strip()
+        quote = value[:1]
+        value = re.sub(r"""^(['"`])([\s\S]*)\1$""", r"\2", value, flags=re.M)
+        if quote == '"':
+            value = value.replace("\\n", "\n").replace("\\r", "\r")
+        out[m.group(1)] = value
+    return out
+
+
+def test_the_ported_parser_reads_dotenv_s_own_examples():
+    assert dotenv_parse("A=a # c\nB='b # x'\nC=\"l1\\nl2\"\nD=  d  \n") == \
+        {"A": "a", "B": "b # x", "C": "l1\nl2", "D": "d"}
+
+
 def test_init_api_uses_the_store_checks_secrets_then_writes_them_to_env(env):
     rel = make_release(env, "sha1")
     r = run(env, rel, "./init_api.sh")
@@ -107,7 +132,7 @@ def test_init_api_uses_the_store_checks_secrets_then_writes_them_to_env(env):
     assert (rel / "node_modules" / "pkg" / "index.js").exists() and (rel / ".nm-store-key").exists()
     assert "secrets manifest: ok (api)" in r.stdout
     assert [c.split()[1] for c in calls(env) if c.startswith(("aws", "npm"))][:3] == \
-        ["secretsmanager", "secretsmanager", "run"]
+        ["secretsmanager", "run", "run"]   # the secret fetched once, for the check and the .env
     assert (rel / ".env").read_text() == SECRET_ENV
     assert (rel / ".env").stat().st_mode & 0o777 == 0o600
     assert not any("load-secrets" in c for c in calls(env))
@@ -123,6 +148,41 @@ def test_env_keeps_values_as_the_secret_holds_them(env):
     r = run(env, rel, "./init_api.sh")
     assert r.returncode == 0, r.stderr
     assert (rel / ".env").read_text() == "DB_URL=postgres://u:p@h/db?a=b\nPORT=8000\nON=true\n"
+
+
+TRICKY = {
+    "PEM": "-----BEGIN KEY-----\nMIIB\n-----END KEY-----",
+    "HASH": "pa ss#word", "SPACES": "  padded  ", "QUOTE1": "it's", "QUOTE2": 'say "hi"',
+    "DOLLAR": "a$b", "BACKTICK": "a`b", "ESCAPES": "C:\\new\\road", "EMPTY": "", "BOTH_QUOTES": "it's \"x\"", "Q_AND_BS_N": "a'b\\nc",
+    "JSON": {"a": [1, "x y"]}, "URL": "postgres://u:p@h/db?a=b", "PORT": 8000, "ON": True,
+}
+
+
+def test_env_values_come_back_unchanged_through_dotenv(env):
+    env["secret"].write_text(json.dumps(TRICKY))
+    rel = make_release(env, "sha1", manifest=None)
+    r = run(env, rel, "./init_api.sh")
+    assert r.returncode == 0, r.stderr
+    want = {k: v if isinstance(v, str) else json.dumps(v, separators=(",", ":")) if isinstance(v, dict)
+            else str(v).lower() if isinstance(v, bool) else str(v) for k, v in TRICKY.items()}
+    assert dotenv_parse((rel / ".env").read_text()) == want
+
+
+@pytest.mark.parametrize("secret, named", [
+    ({"ALL3_BS_N": "a'b`c\"d\\ne"}, "ALL3_BS_N"),   # only double quotes left, which turn \n into a newline
+    ({"ALL3": "a'b\"c`d"}, "ALL3"),                    # every quote kind: none of dotenv's forms holds it
+    ({"TRAILING_BS": "ends with\\"}, "TRAILING_BS"),  # a closing quote after it reads as escaped
+    ({"CR": "line1\rline2"}, "CR"),                  # dotenv turns \r and \r\n into \n first
+    ({"BAD KEY": "bad-key-value"}, "BAD KEY"),        # a name dotenv can't read
+])
+def test_a_value_dotenv_cannot_hold_fails_the_deploy_naming_only_the_key(env, secret, named):
+    env["secret"].write_text(json.dumps({**secret, "OK": "fine"}))
+    rel = make_release(env, "sha1", manifest=None)
+    r = run(env, rel, "./init_api.sh")
+    assert r.returncode != 0 and named in r.stderr, r.stderr
+    for v in secret.values():
+        assert v not in r.stdout + r.stderr
+    assert not (rel / ".env").exists() and [f.name for f in rel.glob(".env.*")] == [".env.deploy"]
 
 
 def test_a_secret_that_is_not_an_object_fails_the_deploy(env):
@@ -171,7 +231,7 @@ def test_no_manifest_warns_and_continues(env):
     rel = make_release(env, "sha1", manifest=None)
     r = run(env, rel, "./init_api.sh")
     assert r.returncode == 0 and "secrets manifest: none at" in r.stderr
-    assert len([c for c in calls(env) if c.startswith("aws")]) == 1  # the .env write only
+    assert len([c for c in calls(env) if c.startswith("aws")]) == 1
     assert (rel / ".env").read_text() == SECRET_ENV
 
 
@@ -194,7 +254,7 @@ def test_reload_checks_loads_reloads_and_passes_the_health_gate(env):
     assert r.returncode == 0, r.stdout + r.stderr
     assert (rel / ".env").read_text() == SECRET_ENV
     seq = [c for c in calls(env) if c.startswith(("aws", "npm", "pm2"))]
-    assert [c.split()[0] for c in seq] == ["aws", "aws", "pm2"] and "startOrReload deploy.config.json" in seq[2]
+    assert [c.split()[0] for c in seq] == ["aws", "pm2"] and "startOrReload deploy.config.json" in seq[1]
     end = events(env)[-1]
     assert (end["event"], end["outcome"], end["health"]) == ("secrets_reload", "success", "pass")
     assert "result" not in end  # not counted as a deploy
@@ -210,9 +270,14 @@ def test_reload_with_a_missing_key_changes_nothing(env):
     assert (events(env)[-1]["outcome"], events(env)[-1]["stage"]) == ("failure", "check")
 
 
-@pytest.mark.parametrize("stage, extra", [("health", {"STUB_HEALTH": "down"}), ("load", {"STUB_AWS_FAIL_AT": "2"})])
-def test_reload_failure_restores_the_previous_values(env, stage, extra):
+@pytest.mark.parametrize("stage, extra, secret", [
+    ("health", {"STUB_HEALTH": "down"}, None),
+    ("load", {}, {"DB_HOST": "h", "DB_PASSWORD": "ends with\\"}),   # passes the check, can't be written
+])
+def test_reload_failure_restores_the_previous_values(env, stage, extra, secret):
     rel = live_release(env)
+    if secret:
+        env["secret"].write_text(json.dumps(secret))
     r = reload(env, **extra)
     assert r.returncode != 0
     assert (rel / ".env").read_text() == "DB_PASSWORD=old\n"
