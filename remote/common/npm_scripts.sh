@@ -7,7 +7,8 @@
 #   npm_scripts_required <service dir>   the scripts, one a line
 #   npm_scripts_check <service dir>      fails naming the missing ones
 #
-# The list: with tsconfig.json, load-secrets migration:run migration:seed; else (the older
+# The list: with tsconfig.json, migration:run migration:seed (the deploy writes .env itself,
+# secrets_manifest.sh secrets_env_write); else (the older
 # template) build:env db:migrate db:seed:all. A project whose init_api.sh is its own sets
 # NPM_SCRIPTS_REQUIRED (space-separated) in scripts/env/.env.<env>, which both halves read.
 
@@ -16,7 +17,7 @@ npm_scripts_required() {
   if [[ -n ${NPM_SCRIPTS_REQUIRED:-} ]]; then
     read -ra list <<<"$NPM_SCRIPTS_REQUIRED"
   elif [[ -f $1/tsconfig.json ]]; then
-    list=(load-secrets migration:run migration:seed)
+    list=(migration:run migration:seed)
   else
     list=(build:env db:migrate db:seed:all)
   fi

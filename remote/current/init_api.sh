@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the new release directory (deploy-api.sh's step 5): node_modules from the
 # lockfile-keyed store instead of npm ci (common/nm_store.sh), deploy events
-# (common/events.sh), the secret checked against secrets-manifest.json before load-secrets
+# (common/events.sh), the secret checked against secrets-manifest.json, then written to .env
 # (common/secrets_manifest.sh), a cluster-mode app's .nvmrc checked against pm2's Node
 # (common/pm2_node.sh), the npm scripts it runs checked in package.json (common/npm_scripts.sh).
 # shellcheck source-path=SCRIPTDIR/../common
@@ -45,8 +45,7 @@ nm_store_install "$DEPLOYMENT_DIR" "$PROJECT_NAME"
 
 echo "build env"
 if [[ -f "$DEPLOYMENT_DIR/tsconfig.json" ]]; then
-  secrets_check "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}"
-  npm run load-secrets
+  secrets_load "${SECRETS_MANIFEST:-$DEPLOYMENT_DIR/secrets-manifest.json}" "${DEPLOY_SERVICE##*/}" "$DEPLOYMENT_DIR/.env"
   echo "Running migration scripts"
   npm run migration:run --env="$APP_ENV"
   npm run migration:seed --env="$APP_ENV"

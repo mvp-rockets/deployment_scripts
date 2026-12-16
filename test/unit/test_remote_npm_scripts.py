@@ -36,7 +36,7 @@ def test_the_older_template_needs_its_own_scripts(env):
 
 
 def test_a_project_with_its_own_init_names_its_scripts(env):
-    own = ["load-secrets", "migration:run", "seed:all"]   # a project init_api.sh with its own seeder
+    own = ["migration:run", "seed:all"]   # a project init_api.sh with its own seeder
     rel = make_release(env, "sha1", scripts=own, deploy_env={"NPM_SCRIPTS_REQUIRED": f"'{' '.join(own)}'"})
     r = run(env, rel, "./init_api.sh")
     assert f"npm scripts: ok ({' '.join(own)})" in r.stdout, r.stdout + r.stderr
