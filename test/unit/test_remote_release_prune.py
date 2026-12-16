@@ -54,7 +54,7 @@ def test_removes_unlisted_releases_and_keeps_listed_and_current(home):
 
 
 def test_keeps_the_release_the_env_level_current_points_at(home):
-    # deon and track_app link <app>/<env>/current, not <service>/current; a stopped app
+    # some projects link <app>/<env>/current, not <service>/current; a stopped app
     # whose last deploy failed after start_service.sh has its live release unlisted
     svc = service(home, releases=["b", "live", "failed1"], history=["b"])
     (svc.parent / "current").symlink_to(svc / "releases" / "live")
