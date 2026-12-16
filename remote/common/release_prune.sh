@@ -9,7 +9,7 @@
 #
 # A release is kept when any of these holds:
 #   - deployment_history lists it
-#   - `current` points at it
+#   - `current` points at it, the service's or its env's (<app>/<env>/current: deon, track_app)
 #   - a process has its working directory inside it (readable /proc only: run as root or the app user)
 #   - it changed less than RELEASE_PRUNE_MIN_AGE_MIN minutes ago (default 120; a deploy in
 #     progress). Measured by ctime: rsync -a copies mtimes from the laptop, ctime it can't set.
@@ -44,7 +44,7 @@ removed=0
 failed=0
 
 prune_service() {   # <service dir>
-  local svc rel name current now ctime age kb
+  local svc rel name current env_current now ctime age kb
   svc=$(cd "$1" && pwd -P)
   [[ -d $svc/releases ]] || return 0
   if [[ ! -f $svc/deployment_history ]]; then
@@ -52,12 +52,13 @@ prune_service() {   # <service dir>
     return 0
   fi
   current=$(readlink -f "$svc/current" 2>/dev/null || true)
+  env_current=$(readlink -f "$svc/../current" 2>/dev/null || true)
   now=$(date +%s)
   for rel in "$svc"/releases/*; do
     [[ -d $rel && ! -L $rel ]] || continue
     name=${rel##*/}
     grep -qxF "$name" "$svc/deployment_history" && continue
-    [[ $rel == "$current" ]] && continue
+    [[ $rel == "$current" || $rel == "$env_current" ]] && continue
     ctime=$(stat -c %Z "$rel")
     age=$(( (now - ctime) / 60 ))
     if (( age < min_age )); then
