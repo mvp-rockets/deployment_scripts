@@ -305,7 +305,7 @@ def test_reload_runs_the_remote_script_over_the_deploys_ssh(proj, tmp_path):
     rsync, rsync2, ssh = net.read_text().splitlines()
     remote = "deploy@qa2:/home/deploy/apps/app/qa"
     assert rsync.endswith(f" {remote}/postiz/")  # the libraries reload_secrets.sh sources, as a deploy syncs them
-    for lib in ("events.sh", "health.sh", "secrets_manifest.sh"):
+    for lib in ("events.sh", "health.sh", "secret_env.sh"):
         assert f"{scripts}/remote/common/{lib} " in rsync
     assert rsync2.endswith(f"{proj['root']}/scripts/remote/current/reload_secrets.sh {remote}/postiz/current/")
     assert f"-i {scripts}/key.pem -o IdentitiesOnly=yes" in rsync
